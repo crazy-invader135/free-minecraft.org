@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Bad Minecraft - Dynamic Hotbar</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Courier New', Courier, monospace; background-color: #87CEEB; }
+        #crosshair {
+            position: absolute; top: 50%; left: 50%;
+            width: 15px; height: 15px;
+            border: 2px solid white;
+            transform: translate(-50%, -50%);
+            pointer-events: none; z-index: 10;
+        }
+        #mining-bar-container {
+            position: absolute; top: 60%; left: 50%;
+            transform: translateX(-50%);
+            width: 100px; height: 10px;
+            background: rgba(0,0,0,0.5);
+            border: 1px solid white;
+            display: none;
+        }
+        #mining-bar-fill { width: 0%; height: 100%; background: #00ff00; }
+        
+        #hotbar {
+            position: absolute; bottom: 20px; left: 50%;
+            transform: translateX(-50%);
+            display: flex; gap: 5px; background: rgba(0,0,0,0.5);
+            padding: 5px; border: 4px solid #333; border-radius: 2px;
+        }
+        .slot {
+            width: 50px; height: 50px; border: 4px solid #888;
+            background-size: cover; image-rendering: pixelated;
+            display: flex; align-items: flex-end; justify-content: flex-end;
+            position: relative; background-color: rgba(255,255,255,0.1);
+        }
+        .slot.selected { border-color: #fff; z-index: 5; box-shadow: 0 0 10px #fff; }
+        .count {
+            color: white; font-weight: bold; font-size: 16px;
+            text-shadow: 2px 2px 0px #000; padding: 2px;
+            pointer-events: none;
+        }
+    </style>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <div id="crosshair"></div>
+    <div id="mining-bar-container"><div id="mining-bar-fill"></div></div>
+    <div id="hotbar"></div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        const loader = new THREE.TextureLoader();
+        const loadTex = (url) => {
+            const tex = loader.load(url);
+            tex.magFilter = THREE.NearestFilter;
+            tex.minFilter = THREE.NearestFilter;
+            return tex;
+        };
+
+        const BLOCK_TYPES = {
+            grass: { time: 0.7, tex: 'https://ik.imagekit.io/6rv4nymkz/Minecrtaft/grass2.jpg' },
+            dirt: { time: 0.7, tex: 'https://ik.imagekit.io/6rv4nymkz/Minecrtaft/dirt.jpeg' },
+            stone: { time: 2.0, tex: 'https://ik.imagekit.io/6rv4nymkz/Minecrtaft/stone.png' }
+        };
+
+        // --- DYNAMIC INVENTORY SYSTEM ---
+        let selectedSlot = 0;
+        let inventory = Array(9).fill(null).map(() => ({ type: null, count: 0 }));
+
+        function updateUI() {
+            const hotbar = document.getElementById('hotbar');
+            hotbar.innerHTML = '';
+            inventory.forEach((slot, i) => {
+                const div = document.createElement('div');
+                div.className = `slot ${i === selectedSlot ? 'selected' : ''}`;
+                if (slot.type && slot.count > 0) {
+                    div.style.backgroundImage = `url(${BLOCK_TYPES[slot.type].tex})`;
+                    const countSpan = document.createElement('span');
+                    countSpan.className = 'count';
+                    countSpan.innerText = slot.count;
+                    div.appendChild(countSpan);
+                }
+                hotbar.appendChild(div);
+            });
+        }
+
+        function addToInventory(type) {
+            // 1. Try to find existing stack
+            let slot = inventory.find(s => s.type === type);
+            // 2. If not found, find first empty slot
+            if (!slot) {
+                slot = inventory.find(s => s.type === null);
+                if (slot) slot.type = type;
+            }
+            // 3. Add to count if slot was available
+            if (slot) {
+                slot.count++;
+                updateUI();
+            }
+        }
+
+        updateUI();
+
+        // Materials setup
+        const grassMats = [
+            new THREE.MeshLambertMaterial({ map: loadTex('https://ik.imagekit.io/6rv4nymkz/Minecrtaft/grassside.jpg') }),
+            new THREE.MeshLambertMaterial({ map: loadTex('https://ik.imagekit.io/6rv4nymkz/Minecrtaft/grassside.jpg') }),
+            new THREE.MeshLambertMaterial({ map: loadTex(BLOCK_TYPES.grass.tex) }),
+            new THREE.MeshLambertMaterial({ map: loadTex(BLOCK_TYPES.dirt.tex) }),
+            new THREE.MeshLambertMaterial({ map: loadTex('https://ik.imagekit.io/6rv4nymkz/Minecrtaft/grassside.jpg') }),
+            new THREE.MeshLambertMaterial({ map: loadTex('https://ik.imagekit.io/6rv4nymkz/Minecrtaft/grassside.jpg') })
+        ];
+        const dirtMats = new THREE.MeshLambertMaterial({ map: loadTex(BLOCK_TYPES.dirt.tex) });
+        const stoneMats = new THREE.MeshLambertMaterial({ map: loadTex(BLOCK_TYPES.stone.tex) });
+
+        const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+        const blocks = [];
+
+        function createBlock(x, y, z, typeKey) {
+            let mats = typeKey === 'grass' ? grassMats : (typeKey === 'dirt' ? dirtMats : stoneMats);
+            const b = new THREE.Mesh(boxGeo, mats);
+            b.position.set(x, y, z);
+            b.userData.type = typeKey;
+            scene.add(b);
+            blocks.push(b);
+        }
+
+        for (let x = -8; x < 8; x++) {
+            for (let z = -8; z < 8; z++) {
+                createBlock(x, 0, z, "grass");
+            }
+        }
+
+        scene.add(new THREE.AmbientLight(0xffffff, 1.8));
+
+        const PLAYER_HEIGHT = 1.8;
+        let velocity = new THREE.Vector3();
+        let moveForward = false, moveBackward = false, moveLeft = false, moveRight = false;
+        let isSprinting = false, canJump = false, lastWTap = 0;
+        let isMining = false, miningTarget = null, miningTimeElapsed = 0;
+        
+        camera.position.set(0, 5, 0);
+        const controls = new PointerLockControls(camera, document.body);
+        document.addEventListener('click', () => { if(!controls.isLocked) controls.lock(); });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.code.startsWith('Digit')) {
+                const val = parseInt(e.code.replace('Digit', '')) - 1;
+                if (val >= 0 && val < 9) { selectedSlot = val; updateUI(); }
+            }
+            switch (e.code) {
+                case 'KeyW': 
+                    if (performance.now() - lastWTap < 250) isSprinting = true;
+                    lastWTap = performance.now(); moveForward = true; break;
+                case 'KeyA': moveLeft = true; break;
+                case 'KeyS': moveBackward = true; break;
+                case 'KeyD': moveRight = true; break;
+                case 'Space': if (canJump) velocity.y = 8; canJump = false; break;
+            }
+        });
+
+        document.addEventListener('keyup', (e) => {
+            switch (e.code) {
+                case 'KeyW': moveForward = false; isSprinting = false; break;
+                case 'KeyA': moveLeft = false; break;
+                case 'KeyS': moveBackward = false; break;
+                case 'KeyD': moveRight = false; break;
+            }
+        });
+
+        const raycaster = new THREE.Raycaster();
+        
+        document.addEventListener('mousedown', (e) => {
+            if (!controls.isLocked) return;
+            if (e.button === 0) isMining = true;
+            if (e.button === 2) {
+                const current = inventory[selectedSlot];
+                if (current.type && current.count > 0) {
+                    raycaster.setFromCamera(new THREE.Vector2(0,0), camera);
+                    const intersects = raycaster.intersectObjects(blocks);
+                    if (intersects.length > 0 && intersects[0].distance < 5) {
+                        const hit = intersects[0];
+                        const pos = hit.object.position.clone().add(hit.face.normal);
+                        createBlock(pos.x, pos.y, pos.z, current.type);
+                        current.count--;
+                        if (current.count <= 0) {
+                            current.type = null;
+                        }
+                        updateUI();
+                    }
+                }
+            }
+        });
+
+        document.addEventListener('mouseup', (e) => {
+            if (e.button === 0) {
+                isMining = false; miningTarget = null; miningTimeElapsed = 0;
+                document.getElementById('mining-bar-container').style.display = 'none';
+            }
+        });
+
+        function isColliding(pos) {
+            const playerBB = new THREE.Box3().setFromCenterAndSize(
+                new THREE.Vector3(pos.x, pos.y - 0.9, pos.z),
+                new THREE.Vector3(0.6, PLAYER_HEIGHT, 0.6)
+            );
+            return blocks.some(b => playerBB.intersectsBox(new THREE.Box3().setFromObject(b)));
+        }
+
+        let prevTime = performance.now();
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = performance.now();
+            const delta = Math.min((time - prevTime) / 1000, 0.1);
+
+            if (controls.isLocked) {
+                if (isMining) {
+                    raycaster.setFromCamera(new THREE.Vector2(0,0), camera);
+                    const intersects = raycaster.intersectObjects(blocks);
+                    if (intersects.length > 0 && intersects[0].distance < 5) {
+                        const target = intersects[0].object;
+                        if (miningTarget !== target) { miningTarget = target; miningTimeElapsed = 0; }
+                        miningTimeElapsed += delta;
+                        const blockData = BLOCK_TYPES[target.userData.type];
+                        
+                        document.getElementById('mining-bar-container').style.display = 'block';
+                        document.getElementById('mining-bar-fill').style.width = (miningTimeElapsed / blockData.time * 100) + '%';
+
+                        if (miningTimeElapsed >= blockData.time) {
+                            addToInventory(target.userData.type);
+                            scene.remove(target);
+                            blocks.splice(blocks.indexOf(target), 1);
+                            isMining = false;
+                            document.getElementById('mining-bar-container').style.display = 'none';
+                        }
+                    }
+                }
+
+                // Physics logic (Gravity/Movement)
+                velocity.y -= 25 * delta;
+                const oldPos = camera.position.clone();
+                const dir = new THREE.Vector3();
+                camera.getWorldDirection(dir).setY(0).normalize();
+                const side = new THREE.Vector3().crossVectors(camera.up, dir);
+                const moveVec = new THREE.Vector3();
+                if (moveForward) moveVec.add(dir); if (moveBackward) moveVec.sub(dir);
+                if (moveLeft) moveVec.add(side); if (moveRight) moveVec.sub(side);
+                
+                moveVec.normalize().multiplyScalar((isSprinting ? 5.5 : 3.5) * delta);
+                camera.position.x += moveVec.x; if (isColliding(camera.position)) camera.position.x = oldPos.x;
+                camera.position.z += moveVec.z; if (isColliding(camera.position)) camera.position.z = oldPos.z;
+                camera.position.y += velocity.y * delta;
+                if (isColliding(camera.position)) {
+                    if (velocity.y < 0) canJump = true;
+                    camera.position.y = oldPos.y; velocity.y = 0;
+                }
+            }
+            renderer.render(scene, camera);
+            prevTime = time;
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
